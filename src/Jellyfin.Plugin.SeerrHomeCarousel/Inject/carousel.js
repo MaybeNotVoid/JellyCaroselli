@@ -461,6 +461,9 @@
         scrollerWrap.className = 'shc-scroller-wrap';
 
         const scroller = document.createElement('div');
+        scroller.pause = function () {};
+        scroller.resume = function () {};
+        scroller.destroy = function () {};
         scroller.className = 'itemsContainer focuscontainer-x padded-left padded-right shc-scroller';
 
         const getDragState = attachInteractiveScroll(scroller);
