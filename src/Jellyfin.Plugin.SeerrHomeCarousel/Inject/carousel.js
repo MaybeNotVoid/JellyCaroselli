@@ -13,6 +13,7 @@
     let isRendering = false;
     let renderQueued = false;
     let observer = null;
+    const recommendationCache = {};
 
     function isHomeRoute() {
         const hash = (window.location.hash || '').toLowerCase();
@@ -419,14 +420,459 @@
         };
     }
 
-    function buildSection(title, items, mediaType, hasTmdbKey) {
+    function openJellyfinItem(itemId) {
+        if (!itemId) {
+            return;
+        }
+        const serverId = (typeof ApiClient !== 'undefined' && typeof ApiClient.serverId === 'function')
+            ? ApiClient.serverId()
+            : '';
+
+        if (window.Emby && window.Emby.Page && typeof window.Emby.Page.showItem === 'function') {
+            window.Emby.Page.showItem(itemId, serverId);
+            return;
+        }
+
+        window.location.hash = '#/details?id=' + encodeURIComponent(itemId) + (serverId ? '&serverId=' + encodeURIComponent(serverId) : '');
+    }
+
+    function getLocalPosterUrl(item) {
+        if (!item || !item.Id) {
+            return '';
+        }
+        const tag = item.ImageTags && item.ImageTags.Primary;
+        if (typeof ApiClient.getImageUrl === 'function') {
+            try {
+                return ApiClient.getImageUrl(item.Id, tag ? { type: 'Primary', maxWidth: 360, tag: tag } : { type: 'Primary', maxWidth: 360 });
+            } catch (err) {
+                // fallback below
+            }
+        }
+        return ApiClient.getUrl('Items/' + encodeURIComponent(item.Id) + '/Images/Primary?maxWidth=360' + (tag ? '&tag=' + encodeURIComponent(tag) : ''));
+    }
+
+    function addWeight(map, key, weight) {
+        if (!key) {
+            return;
+        }
+        const k = String(key).trim().toLowerCase();
+        if (!k) {
+            return;
+        }
+        map[k] = (map[k] || 0) + weight;
+    }
+
+    function fetchUserRecommendationSeeds(userId, mediaType) {
+        if (mediaType === 'movie') {
+            return Promise.all([
+                fetchJson('Users/' + userId + '/Items?IncludeItemTypes=Movie&Recursive=true&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=25&Fields=Genres,Tags,Studios,ProviderIds').catch(function () { return null; }),
+                fetchJson('Users/' + userId + '/Items?IncludeItemTypes=Movie&Recursive=true&Filters=IsFavorite&Limit=15&Fields=Genres,Tags,Studios,ProviderIds').catch(function () { return null; })
+            ]).then(function (results) {
+                const recent = extractItemsList(results[0]);
+                const favs = extractItemsList(results[1]);
+                return mergeSeeds(favs, recent);
+            });
+        }
+
+        // For TV: include recently played episodes so in-progress series are used as seeds too.
+        return Promise.all([
+            fetchJson('Users/' + userId + '/Items?IncludeItemTypes=Episode&Recursive=true&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=100&Fields=SeriesId').catch(function () { return null; }),
+            fetchJson('Users/' + userId + '/Items?IncludeItemTypes=Series&Recursive=true&Filters=IsFavorite&Limit=15&Fields=Genres,Tags,Studios,ProviderIds').catch(function () { return null; }),
+            fetchJson('Users/' + userId + '/Items?IncludeItemTypes=Series&Recursive=true&Filters=IsPlayed&SortBy=DatePlayed&SortOrder=Descending&Limit=15&Fields=Genres,Tags,Studios,ProviderIds').catch(function () { return null; })
+        ]).then(function (results) {
+            const epItems = extractItemsList(results[0]);
+            const favSeries = extractItemsList(results[1]);
+            const playedSeries = extractItemsList(results[2]);
+
+            const recentSeriesIds = [];
+            const seenEpSeries = {};
+            epItems.forEach(function (ep) {
+                const sid = ep && ep.SeriesId;
+                if (sid && !seenEpSeries[sid]) {
+                    seenEpSeries[sid] = true;
+                    recentSeriesIds.push(sid);
+                }
+            });
+
+            if (recentSeriesIds.length === 0) {
+                return mergeSeeds(favSeries, playedSeries);
+            }
+
+            const idsParam = recentSeriesIds.slice(0, 20).join(',');
+            return fetchJson('Users/' + userId + '/Items?Ids=' + encodeURIComponent(idsParam) + '&Fields=Genres,Tags,Studios,ProviderIds')
+                .catch(function () { return null; })
+                .then(function (seriesRes) {
+                    const epSeriesMap = {};
+                    extractItemsList(seriesRes).forEach(function (s) {
+                        if (s && s.Id) {
+                            epSeriesMap[s.Id] = s;
+                        }
+                    });
+                    const orderedEpSeries = recentSeriesIds.map(function (id) { return epSeriesMap[id]; }).filter(Boolean);
+                    return mergeSeeds(favSeries, orderedEpSeries.concat(playedSeries));
+                });
+        });
+    }
+
+    function mergeSeeds(favorites, recents) {
+        const byId = {};
+        const list = [];
+
+        favorites.forEach(function (item) {
+            if (!item || !item.Id || byId[item.Id]) {
+                return;
+            }
+            const entry = { item: item, weight: 2.0, isFavorite: true };
+            byId[item.Id] = entry;
+            list.push(entry);
+        });
+
+        recents.forEach(function (item, idx) {
+            if (!item || !item.Id) {
+                return;
+            }
+            if (byId[item.Id]) {
+                byId[item.Id].weight = Math.min(2.6, byId[item.Id].weight + 0.4);
+                return;
+            }
+            const decay = Math.max(0.6, 1.5 - idx * 0.045);
+            const entry = { item: item, weight: decay, isFavorite: false };
+            byId[item.Id] = entry;
+            list.push(entry);
+        });
+
+        list.sort(function (a, b) { return b.weight - a.weight; });
+        return { list: list.slice(0, 25), idSet: byId };
+    }
+
+    function fetchRecommendedLibraryItems(mediaType, targetCount, forceRefresh) {
+        const userId = (typeof ApiClient !== 'undefined' && typeof ApiClient.getCurrentUserId === 'function')
+            ? ApiClient.getCurrentUserId()
+            : null;
+        if (!userId) {
+            return Promise.resolve([]);
+        }
+
+        const cacheKey = userId + ':' + mediaType + ':' + targetCount;
+        const cached = recommendationCache[cacheKey];
+        if (!forceRefresh && cached && (Date.now() - cached.createdMs) < 5 * 60 * 1000) {
+            return Promise.resolve(cached.items);
+        }
+
+        const jfType = mediaType === 'tv' ? 'Series' : 'Movie';
+
+        return Promise.all([
+            fetchUserRecommendationSeeds(userId, mediaType),
+            fetchJson('Users/' + userId + '/Items?IncludeItemTypes=' + jfType + '&Recursive=true&Filters=IsUnplayed&SortBy=CommunityRating,Random&SortOrder=Descending&Limit=250&Fields=Genres,Tags,Studios,ProviderIds,CommunityRating,ProductionYear,PremiereDate').catch(function () { return null; })
+        ]).then(function (pair) {
+            const seedData = pair[0];
+            const seeds = seedData.list;
+            const watchedIds = seedData.idSet;
+            const candidates = extractItemsList(pair[1]).filter(function (item) {
+                return item && item.Id && !watchedIds[item.Id];
+            });
+
+            if (candidates.length === 0) {
+                return [];
+            }
+
+            if (seeds.length === 0) {
+                const fallbackSeed = getDaySeed('rec-fallback-' + mediaType + '-' + userId);
+                const topPool = deterministicShuffle(candidates.slice(0, Math.min(candidates.length, 40)), fallbackSeed);
+                const chosen = topPool.slice(0, targetCount);
+                recommendationCache[cacheKey] = { createdMs: Date.now(), items: chosen };
+                return chosen;
+            }
+
+            const genreWeights = {};
+            const studioWeights = {};
+            const tagWeights = {};
+            let maxGenreWeight = 0;
+
+            seeds.forEach(function (entry) {
+                const item = entry.item;
+                const w = entry.weight;
+                (item.Genres || []).forEach(function (g) {
+                    addWeight(genreWeights, g, w);
+                    if (genreWeights[String(g).trim().toLowerCase()] > maxGenreWeight) {
+                        maxGenreWeight = genreWeights[String(g).trim().toLowerCase()];
+                    }
+                });
+                (item.Studios || []).forEach(function (s) {
+                    addWeight(studioWeights, typeof s === 'string' ? s : s && s.Name, w);
+                });
+                (item.Tags || []).forEach(function (t) {
+                    addWeight(tagWeights, t, w);
+                });
+            });
+
+            const similarSeeds = seeds.slice(0, 5);
+            const tmdbSeedMap = {};
+            const tmdbSeedIds = [];
+            seeds.forEach(function (entry) {
+                if (tmdbSeedIds.length >= 6) {
+                    return;
+                }
+                const tid = getProviderId(entry.item, 'Tmdb');
+                if (tid && /^\d+$/.test(String(tid)) && !tmdbSeedMap[String(tid)]) {
+                    tmdbSeedMap[String(tid)] = entry;
+                    tmdbSeedIds.push(String(tid));
+                }
+            });
+
+            const similarPromise = Promise.all(
+                similarSeeds.map(function (entry) {
+                    return fetchJson('Items/' + encodeURIComponent(entry.item.Id) + '/Similar?UserId=' + encodeURIComponent(userId) + '&Limit=20&Fields=ProviderIds')
+                        .catch(function () { return null; })
+                        .then(function (res) {
+                            return { seed: entry, items: extractItemsList(res) };
+                        });
+                })
+            );
+
+            const tmdbPromise = tmdbSeedIds.length > 0
+                ? fetchJson('SeerrHomeCarousel/tmdb-recommendations/' + mediaType + '?ids=' + encodeURIComponent(tmdbSeedIds.join(',')))
+                    .catch(function () { return null; })
+                : Promise.resolve(null);
+
+            return Promise.all([similarPromise, tmdbPromise]).then(function (sigPair) {
+                const similarByItemId = {};
+                (sigPair[0] || []).forEach(function (pack) {
+                    const seedEntry = pack.seed;
+                    pack.items.forEach(function (simItem) {
+                        if (!simItem || !simItem.Id) {
+                            return;
+                        }
+                        const boost = 35 * seedEntry.weight;
+                        if (!similarByItemId[simItem.Id] || boost > similarByItemId[simItem.Id].score) {
+                            similarByItemId[simItem.Id] = { score: boost, seedName: seedEntry.item.Name || '' };
+                        }
+                    });
+                });
+
+                const tmdbRecByTmdbId = {};
+                const recObj = sigPair[1] && (sigPair[1].Recommendations || sigPair[1].recommendations);
+                if (recObj && typeof recObj === 'object') {
+                    Object.keys(recObj).forEach(function (seedTmdbId) {
+                        const seedEntry = tmdbSeedMap[seedTmdbId];
+                        if (!seedEntry) {
+                            return;
+                        }
+                        const recIds = recObj[seedTmdbId];
+                        if (!Array.isArray(recIds)) {
+                            return;
+                        }
+                        recIds.forEach(function (recId) {
+                            const key = String(recId);
+                            const boost = 55 * seedEntry.weight;
+                            if (!tmdbRecByTmdbId[key] || boost > tmdbRecByTmdbId[key].score) {
+                                tmdbRecByTmdbId[key] = { score: boost, seedName: seedEntry.item.Name || '' };
+                            }
+                        });
+                    });
+                }
+
+                const dayRand = createSeededRandom(getDaySeed('rec-' + mediaType + '-' + userId));
+
+                const scored = candidates.map(function (item) {
+                    let score = 0;
+                    let reasonSeed = '';
+                    let reasonWeight = 0;
+
+                    const tmdbId = getProviderId(item, 'Tmdb');
+                    if (tmdbId && tmdbRecByTmdbId[String(tmdbId)]) {
+                        const hit = tmdbRecByTmdbId[String(tmdbId)];
+                        score += hit.score;
+                        if (hit.score > reasonWeight) {
+                            reasonWeight = hit.score;
+                            reasonSeed = hit.seedName;
+                        }
+                    }
+
+                    if (similarByItemId[item.Id]) {
+                        const simHit = similarByItemId[item.Id];
+                        score += simHit.score;
+                        if (simHit.score > reasonWeight) {
+                            reasonWeight = simHit.score;
+                            reasonSeed = simHit.seedName;
+                        }
+                    }
+
+                    if (maxGenreWeight > 0 && Array.isArray(item.Genres) && item.Genres.length > 0) {
+                        let gSum = 0;
+                        item.Genres.forEach(function (g) {
+                            gSum += genreWeights[String(g).trim().toLowerCase()] || 0;
+                        });
+                        score += Math.min(30, (gSum / (maxGenreWeight * item.Genres.length)) * 30);
+                    }
+
+                    if (Array.isArray(item.Studios) && item.Studios.length > 0) {
+                        let sHits = 0;
+                        item.Studios.forEach(function (s) {
+                            const name = typeof s === 'string' ? s : s && s.Name;
+                            if (name && studioWeights[String(name).trim().toLowerCase()]) {
+                                sHits++;
+                            }
+                        });
+                        score += Math.min(12, sHits * 6);
+                    }
+
+                    if (Array.isArray(item.Tags) && item.Tags.length > 0) {
+                        let tHits = 0;
+                        item.Tags.forEach(function (t) {
+                            if (t && tagWeights[String(t).trim().toLowerCase()]) {
+                                tHits++;
+                            }
+                        });
+                        score += Math.min(10, tHits * 3.5);
+                    }
+
+                    if (item.CommunityRating && Number(item.CommunityRating) > 0) {
+                        score += Math.min(10, Number(item.CommunityRating));
+                    }
+
+                    score += dayRand() * 6;
+
+                    return { item: item, score: score, reasonSeed: reasonSeed };
+                });
+
+                scored.sort(function (a, b) { return b.score - a.score; });
+
+                // Light diversification so a single seed title does not dominate the whole carousel
+                const result = [];
+                const deferred = [];
+                const seedUsage = {};
+                for (let i = 0; i < scored.length && result.length < targetCount; i++) {
+                    const row = scored[i];
+                    const rs = row.reasonSeed;
+                    if (rs && (seedUsage[rs] || 0) >= 4) {
+                        deferred.push(row);
+                        continue;
+                    }
+                    if (rs) {
+                        seedUsage[rs] = (seedUsage[rs] || 0) + 1;
+                    }
+                    result.push(Object.assign({}, row.item, { _shcReasonSeed: rs }));
+                }
+                for (let i = 0; i < deferred.length && result.length < targetCount; i++) {
+                    result.push(Object.assign({}, deferred[i].item, { _shcReasonSeed: deferred[i].reasonSeed }));
+                }
+
+                recommendationCache[cacheKey] = { createdMs: Date.now(), items: result };
+                return result;
+            });
+        });
+    }
+
+    function createLibraryCard(item, showReason, getDragState) {
+        const title = item.Name || item.OriginalTitle || 'Senza titolo';
+        const year = extractYear(item);
+        const posterUrl = getLocalPosterUrl(item);
+        const rating = item.CommunityRating ? Number(item.CommunityRating) : 0;
+        const reasonSeed = showReason && item._shcReasonSeed ? String(item._shcReasonSeed) : '';
+
+        const card = document.createElement('div');
+        card.className = 'card portraitCard card-hoverable card-withuserdata shc-card';
+        card.setAttribute('data-item-id', String(item.Id));
+
+        const cardBox = document.createElement('div');
+        cardBox.className = 'cardBox cardBox-bottompadded';
+
+        const scalable = document.createElement('div');
+        scalable.className = 'cardScalable';
+
+        const padder = document.createElement('div');
+        padder.className = 'cardPadder cardPadder-portrait';
+
+        const imageContainer = document.createElement('div');
+        imageContainer.className = 'cardImageContainer coveredImage cardContent itemAction shc-poster-wrap';
+
+        const fallback = document.createElement('div');
+        fallback.className = 'shc-poster-fallback';
+        fallback.textContent = title;
+        imageContainer.appendChild(fallback);
+
+        if (posterUrl) {
+            const img = document.createElement('img');
+            img.className = 'shc-poster-img';
+            img.loading = 'lazy';
+            img.alt = title;
+            img.draggable = false;
+            img.src = posterUrl;
+            img.addEventListener('error', function () {
+                img.remove();
+            });
+            imageContainer.appendChild(img);
+        }
+
+        if (rating > 0) {
+            const badge = document.createElement('span');
+            badge.className = 'shc-badge shc-badge-rating';
+            badge.textContent = '★ ' + rating.toFixed(1);
+            imageContainer.appendChild(badge);
+        }
+
+        const overlay = document.createElement('div');
+        overlay.className = 'cardOverlayContainer itemAction';
+        const playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'cardOverlayButton cardOverlayButton-hover itemAction paper-icon-button-light shc-overlay-btn';
+        playBtn.title = 'Apri su Jellyfin';
+        playBtn.innerHTML = '<span class="material-icons cardOverlayButtonIcon">play_arrow</span>';
+        overlay.appendChild(playBtn);
+
+        scalable.appendChild(padder);
+        scalable.appendChild(imageContainer);
+        scalable.appendChild(overlay);
+
+        const footer = document.createElement('div');
+        footer.className = 'cardText cardTextCentered cardText-first';
+        const titleLink = document.createElement('button');
+        titleLink.type = 'button';
+        titleLink.className = 'itemAction textActionButton shc-title-btn';
+        titleLink.textContent = title;
+        titleLink.title = title;
+        footer.appendChild(titleLink);
+
+        cardBox.appendChild(scalable);
+        cardBox.appendChild(footer);
+
+        const secondaryText = reasonSeed ? ('Simile a ' + reasonSeed) : year;
+        if (secondaryText) {
+            const secEl = document.createElement('div');
+            secEl.className = 'cardText cardTextCentered cardText-secondary shc-reason-text';
+            secEl.textContent = secondaryText;
+            secEl.title = secondaryText;
+            cardBox.appendChild(secEl);
+        }
+
+        card.appendChild(cardBox);
+
+        card.addEventListener('click', function (e) {
+            if (getDragState && getDragState()) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            openJellyfinItem(item.Id);
+        });
+
+        return card;
+    }
+
+    function buildSection(title, items, mediaType, hasTmdbKey, options) {
         if (!items || items.length === 0) {
             return null;
         }
+        const opts = options || {};
+        const attrValue = opts.attrValue || mediaType;
 
         const section = document.createElement('div');
         section.className = 'verticalSection shc-section';
-        section.setAttribute(ROOT_ATTR, mediaType);
+        section.setAttribute(ROOT_ATTR, attrValue);
 
         const header = document.createElement('div');
         header.className = 'sectionTitleContainer sectionTitleContainer-cards padded-left shc-header';
@@ -469,7 +915,11 @@
         const getDragState = attachInteractiveScroll(scroller);
 
         items.forEach(function (item) {
-            scroller.appendChild(createCard(item, mediaType, hasTmdbKey, getDragState));
+            if (opts.isLocalLibrary) {
+                scroller.appendChild(createLibraryCard(item, opts.showReason, getDragState));
+            } else {
+                scroller.appendChild(createCard(item, mediaType, hasTmdbKey, getDragState));
+            }
         });
 
         prevBtn.addEventListener('click', function (e) {
@@ -559,6 +1009,32 @@
                     fetchReleasedPool('tv', cfg.tvSource, targetCount, cfg.hideAvailable)
                         .then(function (items) {
                             return buildSection(cfg.tvTitle, items, 'tv', cfg.hasTmdbKey);
+                        })
+                        .catch(function () { return null; })
+                );
+            }
+            if (cfg.enableRecommendedMoviesCarousel !== false) {
+                tasks.push(
+                    fetchRecommendedLibraryItems('movie', targetCount, forceRefresh)
+                        .then(function (items) {
+                            return buildSection(cfg.recommendedMoviesTitle || 'Film consigliati per te', items, 'movie', cfg.hasTmdbKey, {
+                                isLocalLibrary: true,
+                                attrValue: 'rec-movie',
+                                showReason: cfg.showRecommendationReason !== false
+                            });
+                        })
+                        .catch(function () { return null; })
+                );
+            }
+            if (cfg.enableRecommendedTvCarousel !== false) {
+                tasks.push(
+                    fetchRecommendedLibraryItems('tv', targetCount, forceRefresh)
+                        .then(function (items) {
+                            return buildSection(cfg.recommendedTvTitle || 'Serie TV consigliate per te', items, 'tv', cfg.hasTmdbKey, {
+                                isLocalLibrary: true,
+                                attrValue: 'rec-tv',
+                                showReason: cfg.showRecommendationReason !== false
+                            });
                         })
                         .catch(function () { return null; })
                 );

@@ -63,6 +63,39 @@
                     </div>
 
                     <div class="verticalSection">
+                        <h3 class="sectionTitle">Caroselli Consigliati (Libreria Jellyfin)</h3>
+                        <p class="fieldDescription">
+                            Mostra film e serie TV già presenti su Jellyfin scelti in base alla cronologia e ai preferiti dell'utente. Al clic apre la scheda nativa di Jellyfin.
+                        </p>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="EnableRecommendedMoviesCarousel" type="checkbox" is="emby-checkbox" />
+                                <span>Abilita carosello Film consigliati</span>
+                            </label>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="RecommendedMoviesTitle">Titolo sezione Film consigliati</label>
+                            <input id="RecommendedMoviesTitle" type="text" is="emby-input" />
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="EnableRecommendedTvCarousel" type="checkbox" is="emby-checkbox" />
+                                <span>Abilita carosello Serie TV consigliate</span>
+                            </label>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="RecommendedTvTitle">Titolo sezione Serie TV consigliate</label>
+                            <input id="RecommendedTvTitle" type="text" is="emby-input" />
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription">
+                            <label class="emby-checkbox-label">
+                                <input id="ShowRecommendationReason" type="checkbox" is="emby-checkbox" />
+                                <span>Mostra motivo del consiglio (es. "Simile a ...")</span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div class="verticalSection">
                         <h3 class="sectionTitle">Layout Home</h3>
                         <div class="inputContainer">
                             <label class="inputLabel inputLabelUnfocused" for="MaxItems">Numero massimo elementi per carosello (5 - 50)</label>
@@ -113,6 +146,11 @@
                         document.querySelector('#EnableTvCarousel').checked = config.EnableTvCarousel !== false;
                         document.querySelector('#TvTitle').value = config.TvTitle || 'Nuove Serie TV su Seerr';
                         document.querySelector('#TvSource').value = (!config.TvSource || config.TvSource === 'upcoming') ? 'daily' : config.TvSource;
+                        document.querySelector('#EnableRecommendedMoviesCarousel').checked = config.EnableRecommendedMoviesCarousel !== false;
+                        document.querySelector('#RecommendedMoviesTitle').value = config.RecommendedMoviesTitle || 'Film consigliati per te';
+                        document.querySelector('#EnableRecommendedTvCarousel').checked = config.EnableRecommendedTvCarousel !== false;
+                        document.querySelector('#RecommendedTvTitle').value = config.RecommendedTvTitle || 'Serie TV consigliate per te';
+                        document.querySelector('#ShowRecommendationReason').checked = config.ShowRecommendationReason !== false;
                         document.querySelector('#MaxItems').value = config.MaxItems || 20;
                         document.querySelector('#HomePosition').value = config.HomePosition || 'afterMyMedia';
                         document.querySelector('#HideAvailable').checked = config.HideAvailable === true;
@@ -131,6 +169,11 @@
                         config.EnableTvCarousel = document.querySelector('#EnableTvCarousel').checked;
                         config.TvTitle = document.querySelector('#TvTitle').value.trim() || 'Nuove Serie TV su Seerr';
                         config.TvSource = document.querySelector('#TvSource').value;
+                        config.EnableRecommendedMoviesCarousel = document.querySelector('#EnableRecommendedMoviesCarousel').checked;
+                        config.RecommendedMoviesTitle = document.querySelector('#RecommendedMoviesTitle').value.trim() || 'Film consigliati per te';
+                        config.EnableRecommendedTvCarousel = document.querySelector('#EnableRecommendedTvCarousel').checked;
+                        config.RecommendedTvTitle = document.querySelector('#RecommendedTvTitle').value.trim() || 'Serie TV consigliate per te';
+                        config.ShowRecommendationReason = document.querySelector('#ShowRecommendationReason').checked;
                         config.MaxItems = Math.max(5, Math.min(50, parseInt(document.querySelector('#MaxItems').value, 10) || 20));
                         config.HomePosition = document.querySelector('#HomePosition').value;
                         config.HideAvailable = document.querySelector('#HideAvailable').checked;

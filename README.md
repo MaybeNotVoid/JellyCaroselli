@@ -1,6 +1,8 @@
 # SeerrHomeCarousel (JellyCaroselli)
 
-Plugin per Jellyfin (`10.11.11+` e `12.0.0+`) che aggiunge i caroselli di **Nuovi Film** e **Nuove Serie TV** direttamente nella Home screen di Jellyfin e apre il **modale integrato di SeerrFin** quando premi su un titolo.
+Plugin per Jellyfin (`10.11.11+` e `12.0.0+`) che aggiunge nella Home screen di Jellyfin:
+- i caroselli di **Nuovi Film** e **Nuove Serie TV** da SeerrFin (apre il modale di SeerrFin al clic)
+- i caroselli di **Film consigliati per te** e **Serie TV consigliate per te** basati sulla cronologia e sui preferiti dell'utente, mostrando solo titoli **già presenti su Jellyfin** e aprendo direttamente la scheda nativa di Jellyfin al clic.
 
 ## Prerequisiti
 Sul server Jellyfin devono essere installati e attivi:
@@ -20,7 +22,8 @@ Sul server Jellyfin devono essere installati e attivi:
 
 ## Configurazione
 In **Pannello Controllo** → **Plugin** → **SeerrHomeCarousel** puoi personalizzare:
-- Abilitazione e titoli dei caroselli Film / Serie TV
+- Abilitazione e titoli dei caroselli Film / Serie TV (Seerr)
+- Abilitazione e titoli dei caroselli **Film consigliati** e **Serie TV consigliate** (solo titoli non visti presenti nella libreria Jellyfin, con opzione per mostrare `"Simile a ..."`)
 - Sorgente Seerr (`upcoming`, `trending`, `popular`, `top-rated`)
 - Numero massimo di elementi per carosello (`5 - 50`)
 - Posizione nella Home (`Subito dopo "I miei media"`, `In cima`, `In fondo`)

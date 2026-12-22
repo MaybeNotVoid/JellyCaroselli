@@ -83,6 +83,39 @@ public class SeerrHomeCarouselController : ControllerBase
     }
 
     /// <summary>
+    /// Returns TMDB recommendation IDs for up to 8 seed movie or TV show TMDB IDs.
+    /// </summary>
+    [HttpGet("tmdb-recommendations/{mediaType}")]
+    [Authorize]
+    public async Task<ActionResult> GetTmdbRecommendations(
+        string mediaType,
+        [FromQuery] string? ids,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(ids))
+        {
+            return Ok(new { Recommendations = new Dictionary<string, List<int>>() });
+        }
+
+        var seedIds = ids
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(s => int.TryParse(s, out int val) ? val : 0)
+            .Where(val => val > 0)
+            .Distinct()
+            .Take(8)
+            .ToList();
+
+        var map = await _tmdbPosterService
+            .GetTmdbRecommendationsBatchAsync(mediaType, seedIds, cancellationToken)
+            .ConfigureAwait(false);
+
+        return Ok(new
+        {
+            Recommendations = map
+        });
+    }
+
+    /// <summary>
     /// Returns the active carousel configuration for the web client.
     /// </summary>
     [HttpGet("client-config")]
@@ -98,6 +131,11 @@ public class SeerrHomeCarouselController : ControllerBase
             enableTvCarousel = cfg.EnableTvCarousel,
             tvTitle = string.IsNullOrWhiteSpace(cfg.TvTitle) ? "Nuove Serie TV su Seerr" : cfg.TvTitle,
             tvSource = NormalizeSource(cfg.TvSource),
+            enableRecommendedMoviesCarousel = cfg.EnableRecommendedMoviesCarousel,
+            recommendedMoviesTitle = string.IsNullOrWhiteSpace(cfg.RecommendedMoviesTitle) ? "Film consigliati per te" : cfg.RecommendedMoviesTitle,
+            enableRecommendedTvCarousel = cfg.EnableRecommendedTvCarousel,
+            recommendedTvTitle = string.IsNullOrWhiteSpace(cfg.RecommendedTvTitle) ? "Serie TV consigliate per te" : cfg.RecommendedTvTitle,
+            showRecommendationReason = cfg.ShowRecommendationReason,
             maxItems = Math.Clamp(cfg.MaxItems, 5, 50),
             homePosition = NormalizePosition(cfg.HomePosition),
             hideAvailable = cfg.HideAvailable,

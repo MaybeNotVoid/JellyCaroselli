@@ -53,6 +53,31 @@ public class PluginConfiguration : BasePluginConfiguration
     public bool HideAvailable { get; set; } = false;
 
     /// <summary>
+    /// Gets or sets a value indicating whether the personalized Recommended Movies carousel (local Jellyfin library) is enabled.
+    /// </summary>
+    public bool EnableRecommendedMoviesCarousel { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the title of the Recommended Movies carousel.
+    /// </summary>
+    public string RecommendedMoviesTitle { get; set; } = "Film consigliati per te";
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the personalized Recommended TV Shows carousel (local Jellyfin library) is enabled.
+    /// </summary>
+    public bool EnableRecommendedTvCarousel { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the title of the Recommended TV Shows carousel.
+    /// </summary>
+    public string RecommendedTvTitle { get; set; } = "Serie TV consigliate per te";
+
+    /// <summary>
+    /// Gets or sets a value indicating whether to display the recommendation reason (e.g. "Simile a ...").
+    /// </summary>
+    public bool ShowRecommendationReason { get; set; } = true;
+
+    /// <summary>
     /// Gets or sets the TMDB API Key (v3) or Read Access Token (v4) used to load poster images.
     /// </summary>
     public string TmdbApiKey { get; set; } = string.Empty;

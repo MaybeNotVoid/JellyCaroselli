@@ -38,6 +38,7 @@ public class TmdbPosterService
     private readonly ConcurrentDictionary<string, string?> _posterPathCache = new();
     private readonly ConcurrentDictionary<string, (byte[] Bytes, string ContentType)> _imageCache = new();
     private readonly ConcurrentDictionary<string, (DateTime CreatedUtc, List<CarouselItemDto> Items)> _dailyCache = new();
+    private readonly ConcurrentDictionary<string, (DateTime CreatedUtc, List<int> RecommendedIds)> _recommendationsCache = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="TmdbPosterService"/> class.
@@ -171,6 +172,120 @@ public class TmdbPosterService
         }
 
         return shuffled;
+    }
+
+    /// <summary>
+    /// Fetches TMDB recommended IDs for up to 8 seed movie or TV show TMDB IDs (cached 24h per seed).
+    /// </summary>
+    public async Task<Dictionary<string, List<int>>> GetTmdbRecommendationsBatchAsync(
+        string mediaType,
+        IEnumerable<int> seedTmdbIds,
+        CancellationToken cancellationToken)
+    {
+        string normalizedType = string.Equals(mediaType, "tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
+        var (_, _, seerrTmdbKey) = GetSeerrFinCredentials();
+        string tmdbApiKey = GetEffectiveTmdbApiKey(seerrTmdbKey);
+        var result = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+
+        if (string.IsNullOrEmpty(tmdbApiKey))
+        {
+            return result;
+        }
+
+        var distinctSeeds = seedTmdbIds
+            .Where(id => id > 0)
+            .Distinct()
+            .Take(8)
+            .ToList();
+
+        if (distinctSeeds.Count == 0)
+        {
+            return result;
+        }
+
+        var tasks = distinctSeeds.Select(async seedId =>
+        {
+            var ids = await FetchTmdbRecommendationsForSeedAsync(normalizedType, seedId, tmdbApiKey, cancellationToken)
+                .ConfigureAwait(false);
+            return (SeedId: seedId, Ids: ids);
+        });
+
+        var responses = await Task.WhenAll(tasks).ConfigureAwait(false);
+        foreach (var (seedId, ids) in responses)
+        {
+            if (ids.Count > 0)
+            {
+                result[seedId.ToString(CultureInfo.InvariantCulture)] = ids;
+            }
+        }
+
+        return result;
+    }
+
+    private async Task<List<int>> FetchTmdbRecommendationsForSeedAsync(
+        string mediaType,
+        int seedTmdbId,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        string cacheKey = $"{mediaType}:{seedTmdbId}";
+        if (_recommendationsCache.TryGetValue(cacheKey, out var cached) && (DateTime.UtcNow - cached.CreatedUtc) < TimeSpan.FromHours(24))
+        {
+            return cached.RecommendedIds;
+        }
+
+        var ids = new List<int>();
+        try
+        {
+            bool isBearer = apiKey.Contains('.', StringComparison.Ordinal);
+            string url = $"https://api.themoviedb.org/3/{mediaType}/{seedTmdbId}/recommendations?language=it-IT&page=1";
+            if (!isBearer)
+            {
+                url += $"&api_key={Uri.EscapeDataString(apiKey)}";
+            }
+
+            using var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(10);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (isBearer)
+            {
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            }
+
+            using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return ids;
+            }
+
+            string json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var root = JObject.Parse(json);
+            var results = root["results"] as JArray;
+            if (results != null)
+            {
+                foreach (var token in results.OfType<JObject>().Take(20))
+                {
+                    int? recId = token.Value<int?>("id");
+                    if (recId is > 0)
+                    {
+                        ids.Add(recId.Value);
+                    }
+                }
+            }
+
+            if (_recommendationsCache.Count > 1000)
+            {
+                _recommendationsCache.Clear();
+            }
+
+            _recommendationsCache[cacheKey] = (DateTime.UtcNow, ids);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "SeerrHomeCarousel • TMDB recommendations lookup failed for {MediaType}/{SeedId}", mediaType, seedTmdbId);
+        }
+
+        return ids;
     }
 
     /// <summary>
